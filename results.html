@@ -136,7 +136,9 @@
         }
         listenerRef.current = name;
 
-        const residentRef = db.ref(`evaluations/${name}`);
+        const residentRef = db.ref(`evaluations/${name}`)
+          .orderByChild('view_password')
+          .equalTo('kenshui2026');
         residentRef.on('value', (snapshot) => {
           const data = snapshot.val();
           if (data) {

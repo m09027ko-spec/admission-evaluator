@@ -158,51 +158,81 @@
       ];
 
       // Firebaseからリアルタイムでデータを取得
+      // resident_list → 研修医名一覧、evaluations → クエリベースで個別取得
       useEffect(() => {
-        const evaluationsRef = db.ref('evaluations');
+        const residentsRef = db.ref('resident_list');
+        const evalListeners = {};
 
-        const onValue = (snapshot) => {
+        const onResidentList = (snapshot) => {
           const data = snapshot.val() || {};
-          // Firebase形式からアプリ形式に変換
-          const converted = {};
-          Object.keys(data).forEach(residentName => {
-            const residentEvals = data[residentName];
-            if (residentEvals && typeof residentEvals === 'object') {
-              converted[residentName] = Object.keys(residentEvals).map(evalId => ({
-                id: evalId,
-                ...residentEvals[evalId]
-              }));
-              // 日付順にソート
-              converted[residentName].sort((a, b) => new Date(a.date) - new Date(b.date));
+          const names = Object.keys(data);
+
+          // 削除された研修医のリスナーを解除
+          Object.keys(evalListeners).forEach(name => {
+            if (!names.includes(name)) {
+              db.ref(`evaluations/${name}`).off();
+              delete evalListeners[name];
+              setAllData(prev => {
+                const updated = { ...prev };
+                delete updated[name];
+                return updated;
+              });
             }
           });
-          setAllData(converted);
+
+          // 新しい研修医のリスナーを追加（view_passwordクエリ付き）
+          names.forEach(name => {
+            if (!evalListeners[name]) {
+              const query = db.ref(`evaluations/${name}`)
+                .orderByChild('view_password')
+                .equalTo('kenshui2026');
+
+              const callback = query.on('value', (evalSnapshot) => {
+                const evalData = evalSnapshot.val();
+                setAllData(prev => {
+                  const updated = { ...prev };
+                  if (evalData) {
+                    updated[name] = Object.keys(evalData).map(id => ({
+                      id,
+                      ...evalData[id]
+                    }));
+                    updated[name].sort((a, b) => new Date(a.date) - new Date(b.date));
+                  } else {
+                    delete updated[name];
+                  }
+                  return updated;
+                });
+              }, (error) => {
+                console.error(`${name}の読み取りエラー:`, error);
+              });
+
+              evalListeners[name] = callback;
+            }
+          });
+
           setIsLoading(false);
 
-          // 初回のみ: 最後の研修医を選択
-          const residents = Object.keys(converted);
-          if (residents.length > 0) {
+          // 研修医選択
+          if (names.length > 0) {
             setSelectedResident(prev => {
-              if (!prev || !converted[prev]) {
-                return residents[residents.length - 1];
+              if (!prev || !names.includes(prev)) {
+                return names[names.length - 1];
               }
               return prev;
             });
           }
         };
 
-        const onError = (error) => {
-          console.error('Firebase読み取りエラー:', error);
+        residentsRef.on('value', onResidentList, (error) => {
+          console.error('研修医リスト読み取りエラー:', error);
           setIsLoading(false);
-        };
-
-        evaluationsRef.on('value', onValue, onError);
+        });
 
         // タイムアウト: 10秒経っても読み込みが終わらない場合
         const timeout = setTimeout(() => {
           setIsLoading(prev => {
             if (prev) {
-              console.warn('Firebase接続タイムアウト - ローカルモードで起動');
+              console.warn('Firebase接続タイムアウト');
               return false;
             }
             return prev;
@@ -211,7 +241,10 @@
 
         return () => {
           clearTimeout(timeout);
-          evaluationsRef.off('value', onValue);
+          residentsRef.off();
+          Object.keys(evalListeners).forEach(name => {
+            db.ref(`evaluations/${name}`).off();
+          });
         };
       }, []);
 
@@ -255,13 +288,17 @@
         const newEvaluation = {
           date: new Date().toISOString(),
           evaluatorName: currentEvaluation.evaluatorName,
-          scores: currentEvaluation.scores
+          scores: currentEvaluation.scores,
+          admin_password: 'shidoui2026',
+          view_password: 'kenshui2026'
         };
 
         try {
-          // Firebaseに保存
+          // Firebaseに保存（パスワード付き）
           const newRef = db.ref(`evaluations/${residentName}`).push();
           await newRef.set(newEvaluation);
+          // 研修医名リストも更新
+          await db.ref(`resident_list/${residentName}`).set(true);
 
           setSelectedResident(residentName);
           setCurrentEvaluation({ residentName: '', evaluatorName: '', scores: {} });
@@ -427,6 +464,7 @@
           if (window.confirm(`${selectedResident}さんのデータをすべて削除してもよろしいですか？`)) {
             try {
               await db.ref(`evaluations/${selectedResident}`).remove();
+              await db.ref(`resident_list/${selectedResident}`).remove();
               const residents = Object.keys(allData).filter(n => n !== selectedResident);
               setSelectedResident(residents.length > 0 ? residents[0] : '');
               alert('データを削除しました');
@@ -439,6 +477,7 @@
           if (window.confirm('すべての研修医のデータを削除してもよろしいですか？')) {
             try {
               await db.ref('evaluations').remove();
+              await db.ref('resident_list').remove();
               setSelectedResident('');
               setCurrentEvaluation({ residentName: '', evaluatorName: '', scores: {} });
               alert('すべてのデータをリセットしました');
